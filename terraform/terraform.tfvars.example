@@ -1,0 +1,135 @@
+# =============================================================================
+# AWS IAM Compliance Automation - Example Configuration
+# =============================================================================
+# Copy this file to terraform.tfvars and update with your values
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# General Configuration
+# -----------------------------------------------------------------------------
+
+aws_region   = "us-east-1"
+project_name = "iam-compliance"
+
+common_tags = {
+  Project     = "IAM-Compliance-Automation"
+  ManagedBy   = "Terraform"
+  Environment = "production"
+  Owner       = "security-team"
+}
+
+# -----------------------------------------------------------------------------
+# S3 Configuration
+# -----------------------------------------------------------------------------
+
+report_bucket_name    = "my-org-iam-compliance-reports" # Must be globally unique
+create_report_bucket  = true
+report_folder         = "IAM_Reports"
+report_retention_days = 365
+
+# -----------------------------------------------------------------------------
+# Lambda Configuration
+# -----------------------------------------------------------------------------
+
+lambda_source_path = "../lambda/src"
+lambda_runtime     = "python3.11"
+lambda_timeout     = 300
+lambda_memory_size = 256
+
+# -----------------------------------------------------------------------------
+# Cross-Account Configuration
+# -----------------------------------------------------------------------------
+# Configure which AWS accounts to monitor.
+# - Set value to null for the local account (where Lambda runs)
+# - Provide account_id and role_name for cross-account access
+#
+# IMPORTANT: Deploy the cross-account-role module in target accounts first!
+
+target_accounts = {
+  # Local/Security account - no cross-account role needed
+  "Security" = null
+
+  # Example: Production account
+  # "Production" = {
+  #   account_id = "123456789012"
+  #   role_name  = "IAMComplianceRole"
+  # }
+
+  # Example: Development account
+  # "DevQA" = {
+  #   account_id = "210987654321"
+  #   role_name  = "IAMComplianceRole"
+  # }
+}
+
+# -----------------------------------------------------------------------------
+# Compliance Thresholds
+# -----------------------------------------------------------------------------
+
+# Disable users inactive for this many days
+inactivity_threshold_days = 50
+
+# New users must log in within this many days of creation
+new_user_grace_days = 3
+
+# Send reminders for access keys older than this many days
+key_rotation_days = 90
+
+# -----------------------------------------------------------------------------
+# Compliance Feature Flags
+# -----------------------------------------------------------------------------
+
+# Set to false to disable specific enforcement actions
+enforce_mfa        = true  # Disable users without MFA
+enforce_inactivity = true  # Disable inactive users
+enforce_new_user   = true  # Disable new users who don't log in
+send_key_reminders = true  # Send access key rotation reminders
+
+# SAFETY: Set to true to test without making changes
+dry_run = false
+
+# -----------------------------------------------------------------------------
+# Email / SMTP Configuration
+# -----------------------------------------------------------------------------
+
+# Secrets Manager secret name containing SMTP credentials
+# Secret must have keys: smtp_username, smtp_password
+smtp_secret_name = "iam-compliance-smtp"
+# smtp_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:iam-compliance-smtp-XXXXXX"
+
+# AWS SES SMTP endpoint (region-specific)
+smtp_endpoint = "email-smtp.us-east-1.amazonaws.com"
+smtp_port     = 587
+
+# Sender email (must be verified in SES)
+email_sender = "iam-compliance@example.com"
+
+# List of email recipients for weekly reports
+email_recipients = [
+  "security-team@example.com",
+  "compliance@example.com"
+]
+
+# Organization name for email signatures
+organization_name = "Cloud Security Team"
+
+# Support email shown in user notifications
+support_email = "cloud-support@example.com"
+
+# -----------------------------------------------------------------------------
+# Schedule Configuration
+# -----------------------------------------------------------------------------
+
+# Cron expression for compliance checks
+# Examples:
+#   Daily at 6 AM UTC:       cron(0 6 * * ? *)
+#   Weekly Monday 8 AM UTC:  cron(0 8 ? * MON *)
+#   Every 6 hours:           rate(6 hours)
+schedule_expression = "cron(0 6 * * ? *)"
+schedule_enabled    = true
+
+# -----------------------------------------------------------------------------
+# Monitoring
+# -----------------------------------------------------------------------------
+
+create_alarms = true

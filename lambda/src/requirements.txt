@@ -1,0 +1,6 @@
+# AWS IAM Compliance Automation - Lambda Dependencies
+# Build Lambda layer with: pip install -r requirements.txt -t python/
+
+boto3>=1.28.0
+openpyxl>=3.1.0
+pytz>=2023.3

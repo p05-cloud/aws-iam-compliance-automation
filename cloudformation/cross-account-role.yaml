@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  Cross-Account IAM Role for Compliance Automation
+  Deploy this template in each target AWS account to enable the central
+  Lambda function to check IAM compliance and enforce policies.
+  
+  Author: Pushpak Patil - Cloud Automation
+
+Parameters:
+  RoleName:
+    Type: String
+    Default: IAMComplianceRole
+    Description: Name of the IAM role to create
+
+  CentralAccountId:
+    Type: String
+    Description: AWS Account ID where the central Lambda function is deployed
+
+  CentralLambdaRoleName:
+    Type: String
+    Default: iam-compliance-lambda-role
+    Description: Name of the Lambda execution role in the central account
+
+  AllowEnforcement:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Allow the role to disable user login profiles (set false for read-only)
+
+Conditions:
+  EnableEnforcement: !Equals [!Ref AllowEnforcement, 'true']
+
+Resources:
+  ComplianceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Allows cross-account access for IAM compliance automation
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${CentralAccountId}:role/${CentralLambdaRoleName}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: IAMReadOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: IAMReadOnly
+                Effect: Allow
+                Action:
+                  - iam:ListUsers
+                  - iam:GetUser
+                  - iam:GetLoginProfile
+                  - iam:ListMFADevices
+                  - iam:ListAccessKeys
+                  - iam:GetAccessKeyLastUsed
+                  - iam:ListUserTags
+                Resource: '*'
+      Tags:
+        - Key: Project
+          Value: IAM-Compliance-Automation
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: Purpose
+          Value: Cross-Account IAM Compliance
+
+  EnforcementPolicy:
+    Type: AWS::IAM::Policy
+    Condition: EnableEnforcement
+    Properties:
+      PolicyName: IAMEnforcement
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: IAMEnforcement
+            Effect: Allow
+            Action:
+              - iam:DeleteLoginProfile
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:user/*
+      Roles:
+        - !Ref ComplianceRole
+
+Outputs:
+  RoleArn:
+    Description: ARN of the cross-account IAM role
+    Value: !GetAtt ComplianceRole.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-RoleArn
+
+  RoleName:
+    Description: Name of the cross-account IAM role
+    Value: !Ref ComplianceRole
+
+  AccountId:
+    Description: AWS Account ID where the role was created
+    Value: !Ref AWS::AccountId
+
+  ConfigurationSnippet:
+    Description: Configuration snippet for the central account
+    Value: !Sub |
+      # Add this to your target_accounts configuration:
+      "${AWS::AccountId}" = {
+        account_id = "${AWS::AccountId}"
+        role_name  = "${ComplianceRole}"
+      }

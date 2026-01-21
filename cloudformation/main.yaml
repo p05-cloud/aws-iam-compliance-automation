@@ -1,0 +1,389 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  AWS IAM Access Compliance Automation
+  Automated IAM user compliance enforcement and reporting across multiple AWS accounts.
+  
+  Features:
+  - MFA enforcement
+  - Inactivity monitoring
+  - New user compliance
+  - Access key age monitoring
+  - Cross-account management
+  - Excel report generation
+  - Email notifications
+  
+  Author: Pushpak Patil - Cloud Automation
+
+# =============================================================================
+# Parameters
+# =============================================================================
+Parameters:
+  ProjectName:
+    Type: String
+    Default: iam-compliance
+    Description: Project name for resource naming
+
+  # S3 Configuration
+  ReportBucketName:
+    Type: String
+    Description: S3 bucket name for storing reports
+
+  CreateReportBucket:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Whether to create the S3 bucket
+
+  ReportFolder:
+    Type: String
+    Default: IAM_Reports
+    Description: S3 folder prefix for reports
+
+  # Lambda Configuration
+  LambdaRuntime:
+    Type: String
+    Default: python3.11
+    Description: Lambda runtime version
+
+  LambdaTimeout:
+    Type: Number
+    Default: 300
+    Description: Lambda timeout in seconds
+
+  LambdaMemorySize:
+    Type: Number
+    Default: 256
+    Description: Lambda memory size in MB
+
+  LambdaLayerArn:
+    Type: String
+    Description: ARN of Lambda layer containing openpyxl and pytz
+
+  LambdaCodeBucket:
+    Type: String
+    Description: S3 bucket containing Lambda code package
+
+  LambdaCodeKey:
+    Type: String
+    Default: lambda-code/iam-compliance.zip
+    Description: S3 key for Lambda code package
+
+  # Cross-Account Configuration
+  TargetAccountsJson:
+    Type: String
+    Default: '{}'
+    Description: |
+      JSON map of target accounts. Example:
+      {"Security": null, "Production": {"account_id": "123456789012", "role_name": "IAMComplianceRole"}}
+
+  # Compliance Thresholds
+  InactivityThresholdDays:
+    Type: Number
+    Default: 50
+    Description: Days of inactivity before disabling user
+
+  NewUserGraceDays:
+    Type: Number
+    Default: 3
+    Description: Days for new users to log in
+
+  KeyRotationDays:
+    Type: Number
+    Default: 90
+    Description: Days after which key rotation reminders are sent
+
+  # Feature Flags
+  EnforceMFA:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+  EnforceInactivity:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+  EnforceNewUser:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+  SendKeyReminders:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+  DryRun:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Run in dry-run mode (no enforcement)
+
+  # Email Configuration
+  SmtpSecretName:
+    Type: String
+    Default: ''
+    Description: Secrets Manager secret name for SMTP credentials
+
+  SmtpEndpoint:
+    Type: String
+    Default: email-smtp.us-east-1.amazonaws.com
+
+  SmtpPort:
+    Type: Number
+    Default: 587
+
+  EmailSender:
+    Type: String
+    Default: ''
+    Description: Email sender address (must be verified in SES)
+
+  EmailRecipients:
+    Type: String
+    Default: ''
+    Description: Comma-separated list of email recipients
+
+  OrganizationName:
+    Type: String
+    Default: Cloud Team
+
+  SupportEmail:
+    Type: String
+    Default: support@example.com
+
+  # Schedule
+  ScheduleExpression:
+    Type: String
+    Default: cron(0 6 * * ? *)
+    Description: EventBridge schedule expression
+
+  ScheduleEnabled:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+# =============================================================================
+# Conditions
+# =============================================================================
+Conditions:
+  CreateBucket: !Equals [!Ref CreateReportBucket, 'true']
+  EnableSchedule: !Equals [!Ref ScheduleEnabled, 'true']
+  HasSmtpSecret: !Not [!Equals [!Ref SmtpSecretName, '']]
+
+# =============================================================================
+# Resources
+# =============================================================================
+Resources:
+  # S3 Bucket
+  ReportBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateBucket
+    Properties:
+      BucketName: !Ref ReportBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldReports
+            Status: Enabled
+            Prefix: !Ref ReportFolder
+            ExpirationInDays: 365
+      Tags:
+        - Key: Project
+          Value: IAM-Compliance-Automation
+
+  # IAM Role for Lambda
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ProjectName}-lambda-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CloudWatchLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}*:*
+        - PolicyName: IAMReadOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - iam:ListUsers
+                  - iam:GetUser
+                  - iam:GetLoginProfile
+                  - iam:ListMFADevices
+                  - iam:ListAccessKeys
+                  - iam:GetAccessKeyLastUsed
+                  - iam:ListUserTags
+                Resource: '*'
+        - PolicyName: IAMEnforcement
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - iam:DeleteLoginProfile
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:user/*
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !If
+                  - CreateBucket
+                  - !Sub '${ReportBucket.Arn}/*'
+                  - !Sub 'arn:aws:s3:::${ReportBucketName}/*'
+        - PolicyName: STSAssumeRole
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: '*'
+                Condition:
+                  StringLike:
+                    'sts:RoleSessionName': 'IAMAccessComplianceSession'
+      Tags:
+        - Key: Project
+          Value: IAM-Compliance-Automation
+
+  SecretsManagerPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasSmtpSecret
+    Properties:
+      PolicyName: SecretsManagerAccess
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SmtpSecretName}*
+      Roles:
+        - !Ref LambdaExecutionRole
+
+  # CloudWatch Log Group
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProjectName}
+      RetentionInDays: 30
+
+  # Lambda Function
+  ComplianceFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LambdaLogGroup
+    Properties:
+      FunctionName: !Ref ProjectName
+      Description: IAM compliance enforcement and reporting across AWS accounts
+      Runtime: !Ref LambdaRuntime
+      Handler: handler.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: !Ref LambdaTimeout
+      MemorySize: !Ref LambdaMemorySize
+      Layers:
+        - !Ref LambdaLayerArn
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+      Environment:
+        Variables:
+          REPORT_BUCKET: !Ref ReportBucketName
+          REPORT_FOLDER: !Ref ReportFolder
+          SMTP_SECRET_NAME: !Ref SmtpSecretName
+          SMTP_ENDPOINT: !Ref SmtpEndpoint
+          SMTP_PORT: !Ref SmtpPort
+          EMAIL_SENDER: !Ref EmailSender
+          EMAIL_RECIPIENTS: !Ref EmailRecipients
+          ORGANIZATION_NAME: !Ref OrganizationName
+          SUPPORT_EMAIL: !Ref SupportEmail
+          TARGET_ACCOUNTS: !Ref TargetAccountsJson
+          INACTIVITY_THRESHOLD_DAYS: !Ref InactivityThresholdDays
+          NEW_USER_GRACE_DAYS: !Ref NewUserGraceDays
+          KEY_ROTATION_DAYS: !Ref KeyRotationDays
+          ENFORCE_MFA: !Ref EnforceMFA
+          ENFORCE_INACTIVITY: !Ref EnforceInactivity
+          ENFORCE_NEW_USER: !Ref EnforceNewUser
+          SEND_KEY_REMINDERS: !Ref SendKeyReminders
+          DRY_RUN: !Ref DryRun
+      Tags:
+        - Key: Project
+          Value: IAM-Compliance-Automation
+
+  # EventBridge Schedule
+  ScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub ${ProjectName}-schedule
+      Description: Triggers IAM compliance check
+      ScheduleExpression: !Ref ScheduleExpression
+      State: !If [EnableSchedule, ENABLED, DISABLED]
+      Targets:
+        - Id: TriggerLambda
+          Arn: !GetAtt ComplianceFunction.Arn
+
+  LambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ComplianceFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ScheduleRule.Arn
+
+# =============================================================================
+# Outputs
+# =============================================================================
+Outputs:
+  LambdaFunctionArn:
+    Description: ARN of the IAM compliance Lambda function
+    Value: !GetAtt ComplianceFunction.Arn
+    Export:
+      Name: !Sub ${ProjectName}-lambda-arn
+
+  LambdaRoleArn:
+    Description: ARN of the Lambda execution role
+    Value: !GetAtt LambdaExecutionRole.Arn
+    Export:
+      Name: !Sub ${ProjectName}-lambda-role-arn
+
+  LambdaRoleName:
+    Description: Name of the Lambda execution role (for cross-account setup)
+    Value: !Ref LambdaExecutionRole
+
+  ReportBucketName:
+    Description: Name of the S3 bucket for reports
+    Value: !Ref ReportBucketName
+
+  DeploymentSummary:
+    Description: Deployment configuration summary
+    Value: !Sub |
+      Function: ${ProjectName}
+      Schedule: ${ScheduleExpression}
+      DryRun: ${DryRun}
+      MFA Enforcement: ${EnforceMFA}
+      Inactivity Days: ${InactivityThresholdDays}
+      New User Grace: ${NewUserGraceDays}
